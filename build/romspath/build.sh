@@ -38,4 +38,6 @@ if [ -n "$source" ]; then
 fi
 
 docker build -q -t "$tag" "${target[@]}" "$@" "$ctx" > /dev/null
+# one layer media type throughout, so Apptainer can pull the pushed image
+"$here/../uniform_mediatypes.sh" "$tag" > /dev/null
 echo "built $tag"

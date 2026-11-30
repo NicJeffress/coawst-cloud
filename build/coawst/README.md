@@ -8,7 +8,7 @@ cluster with Apptainer/Singularity, or on Google Cloud.
 | File | What it is |
 |---|---|
 | [`Dockerfile`](Dockerfile) | The recipe: fetch COAWST at a pinned commit, build MCT, apply the patch series, set the build settings, compile your case, copy the result into a small run image |
-| [`build.sh`](build.sh) | Puts the build context together (Dockerfile, patches, your case) in a temporary folder and runs `docker build` |
+| [`build.sh`](build.sh) | Puts the build context together (Dockerfile, patches, your case) in a temporary folder, runs `docker build`, then gives every layer the same media type ([`../uniform_mediatypes.sh`](../uniform_mediatypes.sh), so Apptainer can pull the image; see [Apptainer](#running-under-apptainer--hpc)) |
 | [`apply_series.sh`](apply_series.sh) | Applies `patches/series` in order; also used by the tests, so a series is applied the same way everywhere |
 | [`patches/`](patches/README.md) | The patch series, one document per patch |
 | `vendor/` | Optional: a tarball of the COAWST commit, used instead of GitHub (see [Offline builds](#offline-builds)) |
@@ -150,19 +150,78 @@ Notes:
     `tests/cases` case, with tiles, SWAN processes, run length, time step
     and output interval as arguments.
 
-### Apptainer / Singularity (clusters)
+### Running under Apptainer / HPC
 
-HPC clusters usually run Apptainer rather than Docker. Convert the image once:
+HPC clusters usually run Apptainer (formerly Singularity) rather than Docker.
+Tested on 2026-11-30 with Apptainer 1.3.6: an idealized-reef run (5 ROMS + 3
+SWAN processes, with a restart) ran as an ordinary non-root user with the same
+outputs as under Docker and no slower.
+
+**Getting the image as a `.sif` file:**
 
 ```bash
-apptainer build coawst_my_reef.sif docker-daemon://coawst:my_reef     # on a machine with Docker
-apptainer exec --bind "$PWD" coawst_my_reef.sif \
+# from a registry, no Docker needed (images built by build.sh since 2026-11-30)
+apptainer build coawst.sif docker://REGISTRY/PATH/coawst:TAG
+# from a machine with Docker
+apptainer build coawst.sif docker-daemon://coawst:my_reef
+```
+
+For a private registry, set `APPTAINER_DOCKER_USERNAME` and
+`APPTAINER_DOCKER_PASSWORD` (Google Artifact Registry: `oauth2accesstoken` and
+the output of `gcloud auth print-access-token`). An image holds its case's
+files, so keep the `.sif` of a private case in a directory only you can read.
+
+**Older images** (pushed before 2026-11-30) fail with `blob is not correct
+mediatype: application/vnd.docker.image.rootfs.diff.tar.gzip` (skopeo fails
+too). Their manifests mix two labels for the same kind of layer: the base
+image's layers are labelled OCI, the layers the build added are labelled
+Docker. Docker accepts the mix; Apptainer doesn't. This happens with Docker's
+containerd image store and the classic builder (no buildx), so `build.sh` now
+runs [`build/uniform_mediatypes.sh`](../uniform_mediatypes.sh) after
+`docker build`. It relabels the Docker layers as OCI: no data is copied, the
+layers keep their digests, and only the image's digest changes. For an older
+image, either:
+
+```bash
+# convert through Docker, anywhere Docker runs
+docker save IMAGE -o coawst.tar && apptainer build coawst.sif docker-archive:coawst.tar
+# or fix it in the registry: pull, relabel, push again (new digest, same contents)
+docker pull IMAGE && build/uniform_mediatypes.sh IMAGE && docker push IMAGE
+```
+
+**Running.** Interactively, as with Docker:
+
+```bash
+apptainer exec --bind "$PWD" coawst.sif \
     mpirun --use-hwthread-cpus --bind-to none -np 6 coawstM coupling.in
 ```
 
-This runs on one node with the image's own OpenMPI. To run across several
-nodes, the image's MPI has to work with the cluster's interconnect; ask your
-cluster's support which approach they use.
+A runner script written for Cloud Batch (one ensemble member per task, chosen
+by `BATCH_TASK_INDEX`, output under `/mnt/out`, scratch in `/work`) runs
+unchanged as a Slurm job array: bind the ensemble directory to `/mnt/out` and
+a node-local scratch directory to `/work`, and pass the array index.
+
+```bash
+#SBATCH --array=0-99            # one task per member
+#SBATCH --nodes=1 --ntasks=8    # ROMS + SWAN processes of one member
+apptainer exec --cleanenv \
+    --env BATCH_TASK_INDEX=$SLURM_ARRAY_TASK_ID \
+    --bind /scratch/$USER/my_ensemble:/mnt/out --bind "$TMPDIR":/work \
+    coawst.sif bash /mnt/out/run_member.sh
+```
+
+Notes:
+
+- **Bind every path a command reads.** Inside the container Apptainer shows
+  only bound directories, plus your home, `/tmp` and the current directory.
+- **`--cleanenv`** keeps the host's environment (module settings, the host's
+  MPI variables) out of the container; pass what the run needs with `--env`.
+- **CPU:** the image needs AVX2 (`x86-64-v3`, see `ARCH_FLAGS` above): any x86
+  node from about 2015 on. ARM nodes need a rebuild.
+- **One node per run**, with the image's own OpenMPI (tested). Running one
+  model across several nodes needs the image's MPI to work with the cluster's
+  launcher and interconnect (not tested); ask your cluster's support which
+  approach they use.
 
 ### Output format
 

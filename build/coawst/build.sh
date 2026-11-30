@@ -64,4 +64,6 @@ fi
 tag=${tag:-coawst:$(echo "$app" | tr A-Z a-z)}
 
 docker build -t "$tag" "${args[@]}" "$@" "$ctx"
+# one layer media type throughout, so Apptainer can pull the pushed image
+"$here/../uniform_mediatypes.sh" "$tag"
 echo "built $tag"

@@ -301,6 +301,7 @@ build/
       generators/                           writes the SWAN patches from SWAN's source
     vendor/                                 optional offline COAWST tarball
   romspath/                                 build the ROMSPath image from the fork
+  uniform_mediatypes.sh                     one layer media type per image, so Apptainer can pull it
 tests/
   fixes/, improvements/, experimental/      one test per patch (run.sh, check script, README)
   examples/                                 COAWST's examples, built three ways
