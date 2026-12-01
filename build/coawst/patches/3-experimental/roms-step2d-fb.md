@@ -8,7 +8,7 @@
 | **Files** | `ROMS/Nonlinear/step2d.F`, `step2d_FB.h` (rewritten), `step3d_uv.F`, `wetdry.F`; `ROMS/Modules/mod_ocean.F` |
 | **Evidence** | Reef_Ideal_A15 and Circle_Island, 1 h: as close as LF-AM3 to a reference with 4x smaller time steps; ROMS's 2-D kernel 2.4-2.6x less CPU time, 2-D halo exchanges 1.4-1.7x less; options off: same preprocessed Fortran (except two line numbers) |
 | **Test** | [`tests/experimental/roms-step2d-fb/run.sh`](../../../../tests/experimental/roms-step2d-fb/run.sh) ([README](../../../../tests/experimental/roms-step2d-fb/README.md)); options off: [`tests/experimental/options-off/run.sh`](../../../../tests/experimental/options-off/run.sh) |
-| **Upstream** | not reported yet |
+| **Upstream** | not reported yet. Rutgers ROMS has an open, unmerged pull request that activates this kernel ([myroms/roms pull request 11](https://github.com/myroms/roms/pull/11)); compared [below](#comparison-with-the-rutgers-roms-pull-request) |
 
 ## In short
 
@@ -172,6 +172,51 @@ private realistic case (more SWAN processes) it was about a fifth.
 without the patch, except two `__LINE__` numbers passed to ROMS's timer in
 `step3d_uv` ([options-off test](../../../../tests/experimental/options-off/README.md),
 four configurations including `WET_DRY`).
+
+## Comparison with the Rutgers ROMS pull request
+
+Rutgers ROMS has had a pull request open since July 2023 that switches this
+kernel on with the same option name
+([myroms/roms pull request 11](https://github.com/myroms/roms/pull/11),
+branch `feature/kernel`; not merged). Compared on 2026-12-01 at its commit
+`ddf8844`. COAWST's `step2d_FB.h` at the commit this series builds is identical
+to the one on ROMS `develop`, so the pull request's changes to the nonlinear
+kernel are changes to the file this patch started from.
+
+| Pull request change | In this patch? |
+|---|---|
+| Loop ranges of the depth and flux arrays with `DISTRIBUTE` (`IR_RANGE` to `JV_RANGE`, its 2024-11-06 commit `d75c8a64`) | yes, the same six lines |
+| `mod_ocean.F`: four time levels of `zeta`, `ubar`, `vbar` | yes |
+| `step2d.F`: the kernel chosen by the option | yes; this patch also stops the build for the combinations it has not ported |
+| Stokes terms for `WEC_MELLOR` in the advection and Coriolis terms | not applicable: this patch carries COAWST's `WEC_VF` terms |
+| `mod_coupling.F`: `rufrc_bak`, `rvfrc_bak`, to extrapolate the 3-D forcing to n+1/2 | no, on purpose: that extrapolation blew up (above), the forcing is held at time n |
+| `set_zeta.F` not compiled, and `rzeta`, `rubar`, `rvbar` not read from a restart file | not needed: COAWST's `main3d.F` already skips `set_zeta` with the option, and this patch keeps those arrays |
+| `set_weights.F`: a different reduction of the averaging filter's `gamma` | no (below) |
+
+The one difference that would change results is in `set_weights.F`, and it
+is not specific to this kernel. The power-law filter that averages the fast
+steps into a 3-D step has a term `gamma` that makes the average second-order
+accurate in time. ROMS and COAWST reduce it for small `NDTFAST`,
+`gamma = 0.284 max(0, 1 - 10/NDTFAST)`, so it is zero at `NDTFAST` 10 or
+less; `mod_scalars.F` notes that the code may become unstable with the
+theoretical value. The pull request uses `gamma = 0.284 (1 - 2.8/NDTFAST)`
+for every kernel and leaves the old line commented out. The primary weights
+recomputed outside the model with both formulas:
+
+| `NDTFAST` | `gamma`, COAWST | `gamma`, pull request | fast steps per 3-D step | second moment of the weights (1 = second order) |
+|---|---|---|---|---|
+| 10 | 0 | 0.204 | 15 -> 14 | 1.084 -> 1.043 |
+| 17 | 0.117 | 0.237 | 25 -> 23 | 1.066 -> 1.029 |
+| 24 | 0.166 | 0.251 | 34 -> 32 | 1.055 -> 1.022 |
+
+So it would mean about 7 % fewer fast steps and a more accurate average,
+against an unknown effect on stability. It has not been run here and is not
+in the series.
+
+Still on the pull request's branch, of the defects listed in the background
+section: the density factor `1 + rhoS`, the write to unit 20 every fast
+step, and the forcing extrapolated to n+1/2. Its tangent-linear, representer
+and adjoint versions are outside this patch.
 
 ## Limits and what has not been checked
 
